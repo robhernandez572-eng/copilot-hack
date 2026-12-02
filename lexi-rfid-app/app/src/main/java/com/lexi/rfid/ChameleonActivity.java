@@ -42,6 +42,13 @@ public class ChameleonActivity extends AppCompatActivity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean reading = false;
 
+    private static final int MAX_TERMINAL_CHARS = 50_000;
+    private static final int MAX_PENDING_CHARS = 16_384;
+    private final Object pendingLock = new Object();
+    private final StringBuilder pending = new StringBuilder();
+    private boolean pendingDropped = false;
+    private boolean drainScheduled = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -186,11 +193,44 @@ public class ChameleonActivity extends AppCompatActivity {
             while (reading && rawConnection != null) {
                 int n = rawConnection.bulkTransfer(epIn, buf, buf.length, 200);
                 if (n > 0) {
-                    String chunk = new String(buf, 0, n);
-                    mainHandler.post(() -> appendLog(chunk));
+                    enqueueIncoming(new String(buf, 0, n));
                 }
             }
         });
+    }
+
+    /**
+     * Buffers device output with a hard size cap and schedules at most one pending UI task,
+     * so a fast or hostile peripheral cannot flood the main-thread queue or heap.
+     */
+    private void enqueueIncoming(String chunk) {
+        boolean schedule = false;
+        synchronized (pendingLock) {
+            if (pending.length() + chunk.length() <= MAX_PENDING_CHARS) {
+                pending.append(chunk);
+            } else {
+                pendingDropped = true;
+            }
+            if (!drainScheduled) {
+                drainScheduled = true;
+                schedule = true;
+            }
+        }
+        if (schedule) mainHandler.post(this::drainIncoming);
+    }
+
+    private void drainIncoming() {
+        String text;
+        boolean dropped;
+        synchronized (pendingLock) {
+            text = pending.toString();
+            pending.setLength(0);
+            dropped = pendingDropped;
+            pendingDropped = false;
+            drainScheduled = false;
+        }
+        if (!text.isEmpty()) appendLogNow(text);
+        if (dropped) appendLogNow("[output truncated: device data rate exceeded limit]");
     }
 
     private void sendUserCommand() {
@@ -213,12 +253,25 @@ public class ChameleonActivity extends AppCompatActivity {
     }
 
     private void appendLog(String text) {
-        mainHandler.post(() -> {
+        mainHandler.post(() -> appendLogNow(text));
+    }
+
+    /** Must be called on the main thread. Appends to the terminal and enforces the retained-size cap. */
+    private void appendLogNow(String text) {
+        {
+            if (text.length() > MAX_TERMINAL_CHARS) {
+                text = text.substring(text.length() - MAX_TERMINAL_CHARS);
+            }
             tvTerminal.append(text.endsWith("\n") ? text : text + "\n");
+            CharSequence current = tvTerminal.getText();
+            if (current instanceof android.text.Editable && current.length() > MAX_TERMINAL_CHARS) {
+                android.text.Editable editable = (android.text.Editable) current;
+                editable.delete(0, current.length() - MAX_TERMINAL_CHARS * 3 / 4);
+            }
             int scroll = tvTerminal.getLayout() == null ? 0 :
                 tvTerminal.getLayout().getLineTop(tvTerminal.getLineCount()) - tvTerminal.getHeight();
             if (scroll > 0) tvTerminal.scrollTo(0, scroll);
-        });
+        }
     }
 
     private void setControlsEnabled(boolean enabled) {
