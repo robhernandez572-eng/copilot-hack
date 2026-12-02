@@ -287,7 +287,7 @@ public class MainActivity extends AppCompatActivity {
             Tag tag = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
             if (tag == null) return;
             if (writeMode && pendingWriteCard != null) {
-                performWrite(tag);
+                confirmWrite(tag);
             } else if (readMode) {
                 processRead(tag);
             }
@@ -321,6 +321,32 @@ public class MainActivity extends AppCompatActivity {
             tvStatus.setText("Read error: " + e.getMessage());
             tvStatus.setBackgroundColor(0xFFF44336);
         }
+    }
+
+    private boolean writeConfirmPending = false;
+
+    /**
+     * Requires explicit user confirmation of the destination tag (identified by UID)
+     * before any card data is written to it.
+     */
+    private void confirmWrite(Tag tag) {
+        if (writeConfirmPending) return;
+        final CardData cardToWrite = pendingWriteCard;
+        if (cardToWrite == null) return;
+        writeConfirmPending = true;
+        String tagUid = NfcHelper.bytesToHex(tag.getId());
+        new AlertDialog.Builder(this)
+            .setTitle("Confirm destination tag")
+            .setMessage("Write \"" + cardToWrite.getName() + "\" to the tag with UID "
+                + tagUid + "?\n\nAny existing data on this tag may be overwritten. "
+                + "Only continue if this is the tag you intend to write.")
+            .setCancelable(false)
+            .setPositiveButton("Write", (d, w) -> {
+                writeConfirmPending = false;
+                if (writeMode && pendingWriteCard == cardToWrite) performWrite(tag);
+            })
+            .setNegativeButton("Cancel", (d, w) -> writeConfirmPending = false)
+            .show();
     }
 
     private void performWrite(Tag tag) {
