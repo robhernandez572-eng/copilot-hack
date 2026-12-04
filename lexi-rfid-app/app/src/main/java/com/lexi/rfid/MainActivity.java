@@ -350,9 +350,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void performWrite(Tag tag) {
+        final CardData cardToWrite = pendingWriteCard;
+        if (cardToWrite == null) return;
         tvStatus.setText("Writing...");
         new Thread(() -> {
-            String result = NfcHelper.writeTag(tag, pendingWriteCard);
+            String result = NfcHelper.writeTag(tag, cardToWrite);
             runOnUiThread(() -> {
                 vibrate();
                 stopWriteMode();
@@ -444,10 +446,24 @@ public class MainActivity extends AppCompatActivity {
             .setMessage("Delete \"" + card.getName() + "\"?")
             .setPositiveButton("Delete", (d, w) -> {
                 storage.deleteCard(card.getUid());
+                if (pendingWriteCard != null
+                        && card.getUid() != null
+                        && card.getUid().equals(pendingWriteCard.getUid())) {
+                    discardPendingWriteCard();
+                }
                 refreshLibrary();
             })
             .setNegativeButton("Cancel", null)
             .show();
+    }
+
+    /** Drops the in-memory card copy, stops write mode and disables the write controls. */
+    private void discardPendingWriteCard() {
+        pendingWriteCard = null;
+        if (writeMode) stopWriteMode();
+        btnWrite.setEnabled(false);
+        tvSelectedCard.setText("(select from Library tab)");
+        layoutWritePicker.setVisibility(View.GONE);
     }
 
     private void updateEmptyView() {
@@ -477,7 +493,9 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Clear All Cards")
                 .setMessage("Delete all saved cards?")
                 .setPositiveButton("Clear", (d, w) -> {
-                    for (CardData c : cards) storage.deleteCard(c.getUid());
+                    for (CardData c : new java.util.ArrayList<>(cards)) storage.deleteCard(c.getUid());
+                    // Revoke the in-memory copy and write capability as well.
+                    discardPendingWriteCard();
                     refreshLibrary();
                 })
                 .setNegativeButton("Cancel", null)
