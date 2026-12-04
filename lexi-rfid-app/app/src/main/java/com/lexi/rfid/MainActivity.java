@@ -302,10 +302,43 @@ public class MainActivity extends AppCompatActivity {
             dispatchToken.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
+    // Only accessed from the main thread; prevents overlapping background reads.
+    private boolean readInProgress = false;
+
+    /**
+     * Performs the blocking NFC I/O on a worker thread so a slow or unresponsive tag
+     * cannot stall the UI thread; results are applied back on the main thread.
+     */
     private void processRead(Tag tag) {
+        if (readInProgress) return;
+        readInProgress = true;
+        vibrate();
+        tvStatus.setText("Reading tag...");
+        new Thread(() -> {
+            CardData card = null;
+            Exception error = null;
+            try {
+                card = NfcHelper.readTag(tag);
+            } catch (Exception e) {
+                error = e;
+            }
+            final CardData result = card;
+            final Exception failure = error;
+            runOnUiThread(() -> {
+                readInProgress = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (failure != null || result == null) {
+                    tvStatus.setText("Read error: " + (failure != null ? failure.getMessage() : "no data"));
+                    tvStatus.setBackgroundColor(0xFFF44336);
+                    return;
+                }
+                applyReadResult(result);
+            });
+        }, "nfc-read").start();
+    }
+
+    private void applyReadResult(CardData card) {
         try {
-            vibrate();
-            CardData card = NfcHelper.readTag(tag);
             storage.saveCard(card);
             refreshLibrary();
             tvStatus.setText("Read: " + card.getName() + " (" + card.getTypeLabel() + ")");
