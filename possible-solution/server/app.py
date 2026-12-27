@@ -26,8 +26,12 @@ def predict():
     Takes two parameters - day of week and airport id, then returns a prediction of flight delay
     """
     # Store day_of_week as int
-    day_of_week = int(request.args.get('day_of_week'))
-    airport_id = int(request.args.get('airport_id'))
+    # Validate input; missing or non-integer values yield a generic 400 response
+    try:
+        day_of_week = int(request.args['day_of_week'])
+        airport_id = int(request.args['airport_id'])
+    except (KeyError, ValueError, TypeError):
+        return jsonify({'error': 'day_of_week and airport_id must be integers'}), 400
     prediction = model.predict_proba([[day_of_week, airport_id]])[0]
     
     # Split prediction string by space
@@ -62,4 +66,5 @@ def airports():
     return jsonify(airports)
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    # Never enable the Werkzeug debugger on the direct-execution path
+    app.run(debug=False)

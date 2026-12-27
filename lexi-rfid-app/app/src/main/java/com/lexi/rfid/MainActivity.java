@@ -38,6 +38,8 @@ public class MainActivity extends AppCompatActivity {
     private PendingIntent pendingIntent;
     private IntentFilter[] intentFilters;
     private boolean readMode = false;
+    private static final String EXTRA_DISPATCH_TOKEN = "com.lexi.rfid.extra.DISPATCH_TOKEN";
+    private String dispatchToken;
 
     // Write mode (selected card from library to write)
     private CardData pendingWriteCard = null;
@@ -196,9 +198,16 @@ public class MainActivity extends AppCompatActivity {
             btnWrite.setEnabled(false);
             return;
         }
+        byte[] random = new byte[32];
+        new java.security.SecureRandom().nextBytes(random);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : random) sb.append(String.format("%02x", b));
+        dispatchToken = sb.toString();
         pendingIntent = PendingIntent.getActivity(this, 0,
-            new Intent(this, getClass()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_MUTABLE);
+            new Intent(this, getClass())
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_DISPATCH_TOKEN, dispatchToken),
+            PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         intentFilters = new IntentFilter[]{
             new IntentFilter(NfcAdapter.ACTION_TAG_DISCOVERED),
             new IntentFilter(NfcAdapter.ACTION_NDEF_DISCOVERED),
@@ -327,14 +336,25 @@ public class MainActivity extends AppCompatActivity {
         if (NfcAdapter.ACTION_TAG_DISCOVERED.equals(action)
                 || NfcAdapter.ACTION_NDEF_DISCOVERED.equals(action)
                 || NfcAdapter.ACTION_TECH_DISCOVERED.equals(action)) {
+            // Only act on intents delivered through our own foreground-dispatch PendingIntent,
+            // which carries a per-instance secret an external caller cannot know.
+            if (!isTrustedDispatch(intent)) return;
             Tag tag = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
             if (tag == null) return;
             if (writeMode && pendingWriteCard != null) {
-                performWrite(tag);
+                confirmWrite(tag);
             } else if (readMode) {
                 processRead(tag);
             }
         }
+    }
+
+    private boolean isTrustedDispatch(Intent intent) {
+        String presented = intent.getStringExtra(EXTRA_DISPATCH_TOKEN);
+        if (presented == null || dispatchToken == null) return false;
+        return java.security.MessageDigest.isEqual(
+            presented.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+            dispatchToken.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private void processRead(Tag tag) {
@@ -356,6 +376,32 @@ public class MainActivity extends AppCompatActivity {
             tvStatus.setText("Read error: " + e.getMessage());
             tvStatus.setBackgroundColor(0xFFF44336);
         }
+    }
+
+    private boolean writeConfirmPending = false;
+
+    /**
+     * Requires explicit user confirmation of the destination tag (identified by UID)
+     * before any card data is written to it.
+     */
+    private void confirmWrite(Tag tag) {
+        if (writeConfirmPending) return;
+        final CardData cardToWrite = pendingWriteCard;
+        if (cardToWrite == null) return;
+        writeConfirmPending = true;
+        String tagUid = NfcHelper.bytesToHex(tag.getId());
+        new AlertDialog.Builder(this)
+            .setTitle("Confirm destination tag")
+            .setMessage("Write \"" + cardToWrite.getName() + "\" to the tag with UID "
+                + tagUid + "?\n\nAny existing data on this tag may be overwritten. "
+                + "Only continue if this is the tag you intend to write.")
+            .setCancelable(false)
+            .setPositiveButton("Write", (d, w) -> {
+                writeConfirmPending = false;
+                if (writeMode && pendingWriteCard == cardToWrite) performWrite(tag);
+            })
+            .setNegativeButton("Cancel", (d, w) -> writeConfirmPending = false)
+            .show();
     }
 
     private void performWrite(Tag tag) {

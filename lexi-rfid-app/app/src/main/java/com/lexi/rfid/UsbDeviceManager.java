@@ -12,6 +12,8 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.core.content.ContextCompat;
 
+import androidx.core.content.ContextCompat;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -102,29 +104,45 @@ public class UsbDeviceManager {
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
-            String action = intent.getAction();
-            if (ACTION_USB_PERMISSION.equals(action)) {
-                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                    if (dev != null) openDevice(dev);
-                } else {
-                    if (dev != null) mainHandler.post(() -> listener.onPermissionDenied(dev));
+            if (intent == null) return;
+            try {
+                String action = intent.getAction();
+                if (ACTION_USB_PERMISSION.equals(action)) {
+                    UsbDevice dev = extractDevice(intent);
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        if (dev != null) openDevice(dev);
+                    } else {
+                        if (dev != null) mainHandler.post(() -> listener.onPermissionDenied(dev));
+                    }
+                } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+                    UsbDevice dev = extractDevice(intent);
+                    if (dev != null && classify(dev) != DeviceType.UNKNOWN) {
+                        requestPermissionAndConnect(dev);
+                    }
+                } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                    UsbDevice dev = extractDevice(intent);
+                    if (dev != null && connectedDevice != null &&
+                            dev.getDeviceId() == connectedDevice.getDeviceId()) {
+                        closeDevice();
+                        mainHandler.post(() -> listener.onDeviceDisconnected(dev));
+                    }
                 }
-            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
-                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                if (dev != null && classify(dev) != DeviceType.UNKNOWN) {
-                    requestPermissionAndConnect(dev);
-                }
-            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                if (dev != null && connectedDevice != null &&
-                        dev.getDeviceId() == connectedDevice.getDeviceId()) {
-                    closeDevice();
-                    mainHandler.post(() -> listener.onDeviceDisconnected(dev));
-                }
+            } catch (RuntimeException e) {
+                // Malformed extras (e.g. wrong Parcelable type) must never terminate the process.
             }
         }
     };
+
+    /** Type-safe extraction of EXTRA_DEVICE; returns null when absent or not a UsbDevice. */
+    @SuppressWarnings("deprecation")
+    private static UsbDevice extractDevice(Intent intent) {
+        try {
+            Object extra = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            return (extra instanceof UsbDevice) ? (UsbDevice) extra : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
 
     public UsbDeviceManager(Context context, UsbListener listener) {
         this.context = context;
@@ -137,7 +155,10 @@ public class UsbDeviceManager {
         filter.addAction(ACTION_USB_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
-        ContextCompat.registerReceiver(context, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        // Not exported: only this app and the system may deliver these broadcasts.
+        // ContextCompat enforces this on pre-Android 13 via a signature-level receiver permission.
+        ContextCompat.registerReceiver(context, usbReceiver, filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     public void unregister() {

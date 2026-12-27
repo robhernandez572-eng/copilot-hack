@@ -291,10 +291,36 @@ public class CardDetailActivity extends AppCompatActivity {
         if (tag == null) return;
 
         if (writeMode) {
-            performWrite(tag);
+            // Security fix (from main): require explicit confirmation of the
+            // destination tag before writing, to prevent tag substitution.
+            confirmWrite(tag);
         } else if (customKeyReadMode) {
             performCustomKeyRead(tag);
         }
+    }
+
+    private boolean writeConfirmPending = false;
+
+    /**
+     * Requires explicit user confirmation of the destination tag (identified by UID)
+     * before any card data is written to it.
+     */
+    private void confirmWrite(Tag tag) {
+        if (writeConfirmPending || card == null) return;
+        writeConfirmPending = true;
+        String tagUid = NfcHelper.bytesToHex(tag.getId());
+        new AlertDialog.Builder(this)
+            .setTitle("Confirm destination tag")
+            .setMessage("Write \"" + card.getName() + "\" to the tag with UID "
+                + tagUid + "?\n\nAny existing data on this tag may be overwritten. "
+                + "Only continue if this is the tag you intend to write.")
+            .setCancelable(false)
+            .setPositiveButton("Write", (d, w) -> {
+                writeConfirmPending = false;
+                if (writeMode) performWrite(tag);
+            })
+            .setNegativeButton("Cancel", (d, w) -> writeConfirmPending = false)
+            .show();
     }
 
     private void performWrite(Tag tag) {
