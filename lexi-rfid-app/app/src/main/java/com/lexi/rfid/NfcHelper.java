@@ -21,6 +21,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class NfcHelper {
+    /** Per-transceive timeout and overall time budget for a MIFARE Classic read. */
+    private static final int MIFARE_IO_TIMEOUT_MS = 1000;
+    private static final long MIFARE_READ_DEADLINE_MS = 15000L;
 
     // ── READ ───────────────────────────────────────────────────────────────
 
@@ -85,9 +88,15 @@ public class NfcHelper {
         byte[][] keysB = buildKeyCandidates(customKeyB);
         try {
             mifare.connect();
+            try { mifare.setTimeout(MIFARE_IO_TIMEOUT_MS); } catch (Exception ignored) {}
+            final long deadline = System.nanoTime() + MIFARE_READ_DEADLINE_MS * 1_000_000L;
             int sectors = mifare.getSectorCount();
             sb.append("Sectors: ").append(sectors).append("\n");
             for (int s = 0; s < Math.min(sectors, 40); s++) {
+                if (System.nanoTime() > deadline) {
+                    sb.append("[read deadline exceeded]\n");
+                    break;
+                }
                 boolean authed = false;
                 // Try Key A candidates
                 for (byte[] ka : keysA) {
@@ -102,6 +111,7 @@ public class NfcHelper {
                 if (authed) {
                     int blocks = mifare.getBlockCountInSector(s);
                     for (int b = 0; b < blocks; b++) {
+                        if (System.nanoTime() > deadline) break;
                         int blockIdx = mifare.sectorToBlock(s) + b;
                         try {
                             byte[] data = mifare.readBlock(blockIdx);
